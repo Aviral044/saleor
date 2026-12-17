@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+import pytest
 from prices import Money, TaxedMoney
 
 from ...discount import DiscountValueType, RewardValueType, VoucherType
@@ -11,6 +12,7 @@ from ..base_calculations import (
     calculate_base_line_total_price,
     calculate_base_line_unit_price,
     checkout_total,
+    get_line_total_price_with_propagated_checkout_discount,
 )
 from ..fetch import fetch_checkout_info, fetch_checkout_lines
 
@@ -850,3 +852,70 @@ def test_checkout_total_gift_promotion(
         net * checkout.lines.first().quantity + shipping_channel_listings.price
     )
     assert total == expected_price
+
+
+@pytest.mark.parametrize(
+    ("_case", "line_prices", "discount_value", "expected_line_totals"),
+    [
+        (
+            "equal lines, shares rounded up exceed the discount",
+            ["1.00", "1.00", "1.00", "1.00"],
+            "0.02",
+            ["0.99", "0.99", "1.00", "1.00"],
+        ),
+        (
+            "shares rounded down leave more than the last line price",
+            ["1.00", "1.00", "1.00", "0.01"],
+            "2.99",
+            ["0.01", "0.01", "0.00", "0.00"],
+        ),
+        (
+            "last line is free",
+            ["1.00", "1.00", "1.00", "0.00"],
+            "1.00",
+            ["0.67", "0.67", "0.66", "0.00"],
+        ),
+        (
+            "discount exceeds the subtotal",
+            ["1.00", "1.00", "1.00", "1.00"],
+            "5.00",
+            ["0.00", "0.00", "0.00", "0.00"],
+        ),
+    ],
+)
+def test_checkout_discount_split_between_lines(
+    _case,
+    line_prices,
+    discount_value,
+    expected_line_totals,
+    checkout_with_items,
+    voucher,
+):
+    # given
+    checkout = checkout_with_items
+    checkout_lines = list(checkout.lines.all())
+    for line, line_price in zip(checkout_lines, line_prices, strict=True):
+        line.price_override = Decimal(line_price)
+        line.undiscounted_unit_price_amount = Decimal(line_price)
+    checkout.lines.bulk_update(
+        checkout_lines, ["price_override", "undiscounted_unit_price_amount"]
+    )
+    checkout.voucher_code = voucher.code
+    checkout.discount = Money(Decimal(discount_value), checkout.currency)
+    checkout.save()
+
+    lines, _ = fetch_checkout_lines(checkout)
+    checkout_info = fetch_checkout_info(
+        checkout, lines, get_plugins_manager(allow_replica=False)
+    )
+
+    # when
+    line_totals = [
+        get_line_total_price_with_propagated_checkout_discount(
+            checkout_info, lines, line_info
+        ).amount
+        for line_info in lines
+    ]
+
+    # then
+    assert line_totals == [Decimal(total) for total in expected_line_totals]

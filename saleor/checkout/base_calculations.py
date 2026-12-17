@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from prices import Money
 
-from ..core.prices import quantize_price
+from ..core.prices import quantize_price, split_discount_between_prices
 from ..core.taxes import zero_money
 from ..discount import VoucherType
 
@@ -271,57 +271,11 @@ def _propagate_checkout_discount_on_checkout_lines_prices(
     Propagate the discount amount proportionally to total prices of items.
     Ensure that the sum of discounts is equal to the discount amount.
     """
-    lines = list(lines)
-    lines_count = len(lines)
-
-    # if the checkout has a single line, the whole discount amount will be applied
-    # to this line
-    if lines_count == 1:
-        line_info = lines[0]
-        line_total_price = calculate_base_line_total_price(line_info)
-        yield (
-            line_info.line,
-            max(
-                (line_total_price - total_discount),
-                zero_money(currency),
-            ),
-        )
-    elif lines_count > 1:
-        # if the checkout has more lines we need to propagate the discount amount
-        # proportionally to total prices of items
-        lines_total_prices = [
-            calculate_base_line_total_price(
-                line_info,
-            )
-            for line_info in lines
-        ]
-
-        total_price = sum(lines_total_prices, start=Money(0, currency))
-        remaining_discount = total_discount
-        for idx, line_info in enumerate(lines):
-            line = line_info.line
-            if not total_price:
-                yield line, zero_money(currency)
-            elif idx < lines_count - 1:
-                line_total_price = lines_total_prices[idx]
-                share = line_total_price / total_price
-                discount = quantize_price(
-                    min(share * total_discount, line_total_price), currency
-                )
-                yield (
-                    line,
-                    max(
-                        (line_total_price - discount),
-                        zero_money(currency),
-                    ),
-                )
-                remaining_discount -= discount
-            else:
-                line_total_price = lines_total_prices[idx]
-                yield (
-                    line,
-                    max(
-                        (line_total_price - remaining_discount),
-                        zero_money(currency),
-                    ),
-                )
+    line_totals = [calculate_base_line_total_price(line).amount for line in lines]
+    line_discounts = split_discount_between_prices(
+        line_totals, total_discount.amount, currency
+    )
+    for line_info, line_total, line_discount in zip(
+        lines, line_totals, line_discounts, strict=True
+    ):
+        yield line_info.line, Money(line_total - line_discount, currency)

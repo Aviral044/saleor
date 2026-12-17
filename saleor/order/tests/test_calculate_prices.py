@@ -754,3 +754,64 @@ def test_apply_subtotal_discount_to_order_lines_order_with_single_line(
         )
         == line.total_price_net
     )
+
+
+@pytest.mark.parametrize(
+    ("_case", "line_prices", "discount_value", "expected_line_totals"),
+    [
+        (
+            "equal lines, shares rounded up exceed the discount",
+            ["1.00", "1.00", "1.00", "1.00", "1.00"],
+            "0.03",
+            ["0.99", "0.99", "0.99", "1.00", "1.00"],
+        ),
+        (
+            "shares rounded down leave more than the last line price",
+            ["1.00", "1.00", "1.00", "1.00", "0.01"],
+            "3.98",
+            ["0.01", "0.01", "0.01", "0.00", "0.00"],
+        ),
+        (
+            "last line is free",
+            ["1.00", "1.00", "1.00", "0.00"],
+            "1.00",
+            ["0.67", "0.67", "0.66", "0.00"],
+        ),
+    ],
+)
+def test_order_discount_split_between_lines(
+    _case, line_prices, discount_value, expected_line_totals, order, voucher
+):
+    # given
+    currency = order.currency
+    for line_price in line_prices:
+        price = Money(Decimal(line_price), currency)
+        taxed_price = TaxedMoney(net=price, gross=price)
+        order.lines.create(
+            product_name="Product",
+            is_shipping_required=False,
+            is_gift_card=False,
+            quantity=1,
+            unit_price=taxed_price,
+            total_price=taxed_price,
+            undiscounted_unit_price=taxed_price,
+            undiscounted_total_price=taxed_price,
+            base_unit_price=price,
+            undiscounted_base_unit_price=price,
+        )
+    order.discounts.create(
+        type=DiscountType.VOUCHER,
+        value_type=DiscountValueType.FIXED,
+        value=Decimal(discount_value),
+        currency=currency,
+        voucher=voucher,
+    )
+    lines = list(order.lines.all())
+
+    # when
+    discounted_subtotal, _ = calculate_prices(order, lines)
+
+    # then
+    line_totals = [line.total_price_net_amount for line in lines]
+    assert line_totals == [Decimal(total) for total in expected_line_totals]
+    assert sum(line_totals) == discounted_subtotal.amount
